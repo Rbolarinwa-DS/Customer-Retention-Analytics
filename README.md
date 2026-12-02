@@ -1,200 +1,180 @@
-<p align="center">
+# RetainIQ — Customer Retention Intelligence Platform
 
-<img src="docs/image.png" width="100%"/>
+### Predicting Customer Churn and Supporting Data-Driven Retention Decisions
 
-# 📉 Customer Churn Prediction using Machine Learning
+RetainIQ is a customer retention intelligence platform that helps businesses identify customers at risk of leaving, understand factors influencing their churn predictions, and generate practical retention recommendations.
 
-### Predicting Customer Churn to Support Data-Driven Retention Strategies
-
-A machine learning solution that helps businesses identify customers at risk of leaving using demographic and telecom usage data.
-
-</p>
+The platform combines machine learning, explainable AI, historical customer analytics, and a rule-based recommendation engine to support proactive customer retention.
 
 ---
 
-# 🚨 Problem Definition
+## Problem Definition
 
-Customer churn is one of the biggest challenges facing subscription-based businesses. Every customer who leaves represents lost revenue, increased acquisition costs, and reduced customer lifetime value.
+Customer churn is a major challenge for subscription-based businesses. Losing customers can result in reduced recurring revenue, increased acquisition costs, and lower customer lifetime value.
 
-Because businesses often cannot manually monitor thousands of customers, identifying those most likely to churn becomes difficult. Organizations need a data-driven approach that can detect high-risk customers early enough for retention teams to intervene.
+Businesses often struggle to identify customers who may leave before it happens, especially when managing large customer databases.
 
----
-
-# 💡 Solution
-
-This project applies supervised machine learning to predict customer churn using customer demographic information and telecom service usage records.
-
-By learning patterns from historical customer data, the model estimates whether a customer is likely to churn, enabling businesses to make proactive retention decisions instead of reacting after customers have already left.
-
-The project follows a complete machine learning workflow from data preparation and preprocessing to model evaluation and business interpretation.
+RetainIQ addresses this challenge by using customer data to predict potential churn risks and provide insights that support more informed retention decisions.
 
 ---
 
-# 📊 Dataset Overview
+## Solution
 
-The dataset was created by combining customer demographic information with telecom service usage records using a unique customer identifier.
+RetainIQ provides a machine learning-based approach to customer churn prediction alongside additional analytical capabilities.
 
-### Dataset Statistics
+The platform allows businesses to:
+
+- Predict individual customer churn probability.
+- Analyse multiple customers through CSV uploads.
+- Understand factors influencing churn predictions.
+- Examine historical customer behaviour and churn patterns.
+- Generate recommendations to support customer retention.
+
+---
+
+## Dataset Overview
+
+RetainIQ uses two separate data sources.
+
+### Predictive Modelling Dataset
+
+The IBM Telco Customer Churn dataset was used to train and evaluate the machine learning model.
+
+- Total records: 7,043
+- Original columns: 21
+- Model input features: 19
+- Target variable: `Churn`
+
+### Historical Analytics Dataset
+
+The historical analytics component uses two files:
+
+- `telecom_demographics.csv`
+- `telecom_usage.csv`
+
+These datasets are integrated using `customer_id`.
 
 | Metric | Value |
-|---------|------:|
-| Total Customers | **6,500** |
-| Features | **13** |
-| Missing Values | **0** |
-
-### Available Features
-
-- Telecom Partner
-- Gender
-- Age
-- State
-- City
-- Registration Event
-- Number of Dependents
-- Estimated Salary
-- Calls Made
-- SMS Sent
-- Data Usage
-
-### Target Variable
-
-**Churn**
-
-- 0 → Customer Retained
-- 1 → Customer Churned
+|---|---:|
+| Total Customers | 6,500 |
+| Churned Customers | 1,303 |
+| Retained Customers | 5,197 |
+| Churn Rate | 20.05% |
+| Retention Rate | 79.95% |
 
 ---
 
-# 🔍 Exploratory Data Analysis
+## Machine Learning Development
 
-The dataset was explored to understand customer behavior before model development.
+Two classification algorithms were evaluated:
 
-The analysis included:
+- Logistic Regression
+- Random Forest
 
-- Dataset inspection
-- Missing value verification
-- Feature exploration
-- Customer churn distribution
-- Dataset quality assessment
+Logistic Regression was selected based on validation Precision-Recall AUC performance.
 
-The analysis confirmed that the dataset contained no missing values and was suitable for machine learning.
+The preprocessing pipeline includes:
 
----
+- Median imputation for numerical features.
+- StandardScaler for numerical features.
+- Most-frequent imputation for categorical features.
+- One-Hot Encoding for categorical features.
 
-# ⚙️ Data Preparation
+The final model was evaluated on a held-out test dataset.
 
-The following preprocessing steps were performed before training the models:
+### Model Performance
 
-- Dataset integration
-- One-Hot Encoding of categorical variables
-- Standardization using StandardScaler
-- Train/Test split
-- Feature preparation for supervised learning
-
----
-
-# 🤖 Model Development
-
-Two supervised machine learning models were developed and evaluated.
-
-| Model | Accuracy |
-|---------|----------:|
-| Logistic Regression | **73.48%** |
-| Random Forest | **79.88%** |
-
-### 🏆 Best Performing Model
-
-**Random Forest Classifier**
-
-The Random Forest model achieved the highest predictive performance and was selected as the final model for this project.
+| Metric | Result |
+|---|---:|
+| Accuracy | 76.25% |
+| Precision | 53.85% |
+| Recall | 74.73% |
+| F1-Score | 62.59% |
+| ROC-AUC | 84.46% |
+| PR-AUC | 65.86% |
 
 ---
 
-# 📈 Results
+## Core Features
 
-The trained model successfully identified customer churn patterns using historical customer information.
+### 1. Customer Churn Prediction
 
-Key outcomes include:
+Predicts whether an individual customer is likely to churn and returns their churn probability and risk classification.
 
-- Customer datasets successfully integrated.
-- Customer churn rate identified at **20.05%**.
-- Random Forest outperformed Logistic Regression.
-- Achieved **79.88%** prediction accuracy.
-- Demonstrated a complete end-to-end machine learning workflow.
+### 2. Bulk Customer Prediction
 
----
+Accepts CSV uploads containing multiple customer records and generates downloadable predictions.
 
-# 💼 Business Impact
+### 3. Historical Customer Analytics
 
-Predictive churn models enable organizations to move from reactive customer management to proactive retention strategies.
+Provides insights into customer demographics, usage patterns, churn rates, retention rates, and telecom partner performance.
 
-Potential applications include:
+### 4. Explainable AI
 
-- Customer retention campaigns
-- Marketing resource allocation
-- Customer segmentation
-- Revenue protection
-- Customer satisfaction improvement
+Uses SHAP to identify customer features contributing to individual churn predictions.
 
-The model serves as a decision-support tool that helps organizations identify customers requiring attention before they leave.
+### 5. Retention Recommendations
+
+Generates rule-based recommendations based on customer characteristics to support retention decisions.
 
 ---
 
-# 🏗️ Technology Stack
-
-### Machine Learning
+## Technology Stack
 
 - Python
 - Pandas
 - NumPy
 - Scikit-learn
-
-### Models
-
-- Logistic Regression
-- Random Forest Classifier
-
-### Data Preparation
-
-- One-Hot Encoding
-- StandardScaler
-
-### Development
-
-- Jupyter Notebook
+- FastAPI
+- SHAP
+- Joblib
+- Pydantic
 
 ---
 
-# 📂 Project Structure
+## Project Structure
 
 ```text
-Customer-Churn-Prediction/
-
-├── data/
-├── notebooks/
-├── README.md
-└── requirements.txt
+CUSTOMER CHURN/
+│
+├── backend/
+│   ├── app/
+│   │   └── main.py
+│   │
+│   ├── retainiq_artifacts/
+│   │   ├── model_comparison.csv
+│   │   ├── model_metadata.json
+│   │   └── retainiq_model.joblib
+│   │
+│   └── requirements.txt
+│
+├── docs/
+│
+├── .gitignore
+├── feature_audit.py
+├── inspect_data.py
+├── notebook.py
+├── telecom_demographics.csv
+├── telecom_usage.csv
+├── LICENSE
+└── README.md
 ```
 
 ---
 
-# 🚀 Future Improvements
+## Current Development Status
 
-Potential enhancements include:
-
-- Hyperparameter optimization
-- Additional evaluation metrics (Precision, Recall, F1-Score, ROC-AUC)
-- Feature importance analysis
-- Explainable AI (SHAP)
-- Model deployment with FastAPI
-- Interactive business dashboard
+- Machine learning model development and evaluation.
+- Individual customer churn prediction.
+- Bulk CSV prediction.
+- Historical customer analytics.
+- SHAP-based explainability.
+- Rule-based retention recommendations.
 
 ---
 
-# 👨‍💻 Author
+## Author
 
 **Rahman Bolarinwa**
 
 Machine Learning Engineer • Data Scientist
-
-Building practical machine learning solutions from data to deployment.
