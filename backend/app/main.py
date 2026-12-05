@@ -1,3 +1,4 @@
+
 import numpy as np
 import shap
 import io
@@ -7,10 +8,16 @@ from pathlib import Path
 import joblib
 import pandas as pd
 
+from sqlalchemy import select, desc
+from sqlalchemy.exc import SQLAlchemyError
+
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+
+from app.database import Base, engine, SessionLocal
+from app.models import PredictionHistory
 
 
 # ============================================================
@@ -46,6 +53,7 @@ if list(model.feature_names_in_) != FEATURES:
 if POSITIVE_CLASS not in model.classes_:
     raise RuntimeError("Positive class is missing from the model.")
 
+
 # ============================================================
 # SHAP MODEL EXPLAINABILITY
 # ============================================================
@@ -57,7 +65,6 @@ TRANSFORMED_FEATURE_NAMES = list(
     PREPROCESSOR.get_feature_names_out()
 )
 
-# Explicit zero-vector reference baseline.
 SHAP_BACKGROUND = np.zeros(
     (1, len(TRANSFORMED_FEATURE_NAMES))
 )
@@ -67,6 +74,8 @@ SHAP_EXPLAINER = shap.LinearExplainer(
     SHAP_BACKGROUND,
     feature_perturbation="interventional",
 )
+
+
 # ============================================================
 # FASTAPI APPLICATION
 # ============================================================
@@ -87,6 +96,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ============================================================
+# DATABASE INITIALIZATION
+# ============================================================
+
+@app.on_event("startup")
+def initialize_database():
+    """Create database tables if they do not already exist."""
+    Base.metadata.create_all(bind=engine)
 
 
 # ============================================================
@@ -133,14 +152,10 @@ def get_churn_probability(input_df: pd.DataFrame) -> list:
 
 
 def get_prediction_label(prediction: int) -> str:
-    """Convert binary prediction into a readable label."""
-
     return "Churn" if prediction == 1 else "No Churn"
 
 
 def get_risk_level(prediction: int) -> str:
-    """Return the model's threshold-based risk category."""
-
     return "High" if prediction == 1 else "Low"
 
 
@@ -178,6 +193,9 @@ def health():
 
 @app.post("/predict")
 def predict_churn(customer: CustomerInput):
+
+    db = SessionLocal()
+
     try:
         customer_data = customer.model_dump()
 
@@ -192,20 +210,123 @@ def predict_churn(customer: CustomerInput):
 
         prediction = int(churn_probability >= THRESHOLD)
 
+        prediction_label = get_prediction_label(prediction)
+        risk_level = get_risk_level(prediction)
+
+        # Create prediction history record
+        history_record = PredictionHistory(
+            customer_features=customer_data,
+            prediction=prediction,
+            prediction_label=prediction_label,
+            churn_probability=round(churn_probability, 6),
+            risk_level=risk_level,
+            threshold=THRESHOLD,
+            model_name=metadata["model_name"],
+        )
+
+        # Save record to Neon PostgreSQL
+        db.add(history_record)
+        db.commit()
+        db.refresh(history_record)
+
         return {
             "prediction": prediction,
-            "prediction_label": get_prediction_label(prediction),
+            "prediction_label": prediction_label,
             "churn_probability": round(churn_probability, 6),
-            "risk_level": get_risk_level(prediction),
+            "risk_level": risk_level,
             "threshold": THRESHOLD,
             "model": metadata["model_name"],
+            "history_id": history_record.id,
+            "history_saved": True,
         }
 
+    except SQLAlchemyError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=503,
+            detail="Prediction generated, but saving to the database failed.",
+        )
+
+    except HTTPException:
+        db.rollback()
+        raise
+
     except Exception as error:
+        db.rollback()
+
         raise HTTPException(
             status_code=500,
             detail=f"Prediction failed: {str(error)}",
         )
+
+    finally:
+        db.close()
+
+
+# ============================================================
+# PREDICTION HISTORY
+# ============================================================
+
+@app.get("/history")
+def get_prediction_history(limit: int = 20, offset: int = 0):
+
+    if limit < 1 or limit > 100:
+        raise HTTPException(
+            status_code=400,
+            detail="Limit must be between 1 and 100.",
+        )
+
+    if offset < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Offset cannot be negative.",
+        )
+
+    db = SessionLocal()
+
+    try:
+        total = db.query(PredictionHistory).count()
+
+        records = db.scalars(
+            select(PredictionHistory)
+            .order_by(desc(PredictionHistory.created_at))
+            .offset(offset)
+            .limit(limit)
+        ).all()
+
+        return {
+            "status": "success",
+            "total_records": total,
+            "limit": limit,
+            "offset": offset,
+            "history": [
+                {
+                    "id": record.id,
+                    "prediction": record.prediction,
+                    "prediction_label": record.prediction_label,
+                    "churn_probability": record.churn_probability,
+                    "risk_level": record.risk_level,
+                    "threshold": record.threshold,
+                    "model": record.model_name,
+                    "customer_features": record.customer_features,
+                    "created_at": (
+                        record.created_at.isoformat()
+                        if record.created_at else None
+                    ),
+                }
+                for record in records
+            ],
+        }
+
+    except SQLAlchemyError:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not retrieve prediction history.",
+        )
+
+    finally:
+        db.close()
 
 
 # ============================================================
@@ -215,7 +336,6 @@ def predict_churn(customer: CustomerInput):
 @app.post("/predict/bulk")
 async def predict_bulk(file: UploadFile = File(...)):
 
-    # Validate uploaded file
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
             status_code=400,
@@ -231,7 +351,6 @@ async def predict_bulk(file: UploadFile = File(...)):
                 detail="The uploaded file is empty.",
             )
 
-        # Read uploaded CSV
         df = pd.read_csv(io.BytesIO(contents))
 
         if df.empty:
@@ -240,7 +359,6 @@ async def predict_bulk(file: UploadFile = File(...)):
                 detail="The CSV contains no customer records.",
             )
 
-        # Check required model features
         missing_features = [
             feature for feature in FEATURES
             if feature not in df.columns
@@ -255,29 +373,23 @@ async def predict_bulk(file: UploadFile = File(...)):
                 },
             )
 
-        # Extract model input columns in the correct order
         model_input = df[FEATURES].copy()
 
-        # Convert numeric columns safely
         for feature in metadata["numeric_features"]:
             model_input[feature] = pd.to_numeric(
                 model_input[feature],
                 errors="coerce",
             )
 
-        # Generate predictions
         churn_probabilities = get_churn_probability(model_input)
 
         predictions = (
             churn_probabilities >= THRESHOLD
         ).astype(int)
 
-        # Preserve original customer data
         results = df.copy()
 
-        # Add prediction results
         results["churn_probability"] = churn_probabilities.round(6)
-
         results["prediction"] = predictions
 
         results["prediction_label"] = [
@@ -290,11 +402,8 @@ async def predict_bulk(file: UploadFile = File(...)):
             for value in predictions
         ]
 
-        # Convert results into downloadable CSV
         output = io.StringIO()
-
         results.to_csv(output, index=False)
-
         output.seek(0)
 
         return StreamingResponse(
@@ -326,7 +435,7 @@ async def predict_bulk(file: UploadFile = File(...)):
             status_code=500,
             detail=f"Bulk prediction failed: {str(error)}",
         )
-        
+
 
 # ============================================================
 # CUSTOMER ANALYTICS
@@ -334,33 +443,26 @@ async def predict_bulk(file: UploadFile = File(...)):
 
 @app.get("/analytics")
 def get_customer_analytics():
-    """
-    Generate historical customer analytics from the
-    demographics and usage datasets.
-    """
 
     demographics_path = BASE_DIR.parent / "telecom_demographics.csv"
     usage_path = BASE_DIR.parent / "telecom_usage.csv"
 
     try:
-        # Check that both datasets exist
         if not demographics_path.exists():
             raise HTTPException(
                 status_code=404,
-                detail="Customer demographics dataset not found."
+                detail="Customer demographics dataset not found.",
             )
 
         if not usage_path.exists():
             raise HTTPException(
                 status_code=404,
-                detail="Customer usage dataset not found."
+                detail="Customer usage dataset not found.",
             )
 
-        # Load datasets
         demographics = pd.read_csv(demographics_path)
         usage = pd.read_csv(usage_path)
 
-        # Validate required columns
         required_demographics = [
             "customer_id",
             "telecom_partner",
@@ -398,20 +500,18 @@ def get_customer_analytics():
                 },
             )
 
-        # Ensure customer IDs are unique
         if demographics["customer_id"].duplicated().any():
             raise HTTPException(
                 status_code=422,
-                detail="Duplicate customer IDs found in demographics dataset."
+                detail="Duplicate customer IDs found in demographics dataset.",
             )
 
         if usage["customer_id"].duplicated().any():
             raise HTTPException(
                 status_code=422,
-                detail="Duplicate customer IDs found in usage dataset."
+                detail="Duplicate customer IDs found in usage dataset.",
             )
 
-        # Combine customer information
         customers = demographics.merge(
             usage,
             on="customer_id",
@@ -422,10 +522,9 @@ def get_customer_analytics():
         if customers.empty:
             raise HTTPException(
                 status_code=422,
-                detail="No matching customers found between the datasets."
+                detail="No matching customers found between the datasets.",
             )
 
-        # Validate churn values
         customers["churn"] = pd.to_numeric(
             customers["churn"],
             errors="coerce",
@@ -434,16 +533,15 @@ def get_customer_analytics():
         if customers["churn"].isna().any():
             raise HTTPException(
                 status_code=422,
-                detail="Invalid or missing churn values found."
+                detail="Invalid or missing churn values found.",
             )
 
         if not customers["churn"].isin([0, 1]).all():
             raise HTTPException(
                 status_code=422,
-                detail="Churn values must be either 0 or 1."
+                detail="Churn values must be either 0 or 1.",
             )
 
-        # Calculate historical customer metrics
         total_customers = int(len(customers))
 
         churned_customers = int(
@@ -454,15 +552,9 @@ def get_customer_analytics():
             (customers["churn"] == 0).sum()
         )
 
-        churn_rate = (
-            churned_customers / total_customers * 100
-        )
+        churn_rate = churned_customers / total_customers * 100
+        retention_rate = retained_customers / total_customers * 100
 
-        retention_rate = (
-            retained_customers / total_customers * 100
-        )
-
-        # Churn breakdown by telecom partner
         partner_analytics = (
             customers.groupby("telecom_partner")
             .agg(
@@ -478,16 +570,11 @@ def get_customer_analytics():
             * 100
         ).round(2)
 
-        # Customer demographics
-        average_age = round(
-            float(customers["age"].mean()), 2
-        )
-
+        average_age = round(float(customers["age"].mean()), 2)
         average_salary = round(
             float(customers["estimated_salary"].mean()), 2
         )
 
-        # Usage metrics
         average_calls = round(
             float(customers["calls_made"].mean()), 2
         )
@@ -535,21 +622,15 @@ def get_customer_analytics():
             detail=f"Analytics generation failed: {str(error)}",
         )
 
+
 # ============================================================
 # CUSTOMER CHURN EXPLANATIONS
 # ============================================================
 
 @app.post("/explain")
 def explain_churn(customer: CustomerInput):
-    """
-    Explain an individual churn prediction using SHAP.
-
-    Contributions are grouped by original customer features
-    and expressed in log-odds relative to the zero-vector baseline.
-    """
 
     try:
-        # Prepare customer input
         customer_data = customer.model_dump()
 
         input_df = pd.DataFrame(
@@ -557,15 +638,12 @@ def explain_churn(customer: CustomerInput):
             columns=FEATURES,
         )
 
-        # Transform using the trained preprocessing pipeline
         transformed = PREPROCESSOR.transform(input_df)
 
         if hasattr(transformed, "toarray"):
             transformed = transformed.toarray()
 
-        # Generate SHAP values
         shap_values = SHAP_EXPLAINER.shap_values(transformed)
-
         shap_values = np.asarray(shap_values)
 
         if shap_values.ndim == 3:
@@ -577,17 +655,13 @@ def explain_churn(customer: CustomerInput):
         elif shap_values.ndim == 2:
             shap_values = shap_values[0]
 
-        # Get model baseline
         base_values = np.asarray(
             SHAP_EXPLAINER.expected_value
         ).reshape(-1)
 
         base_value = float(base_values[0])
 
-        # Aggregate encoded feature contributions
-        # back to the original 19 customer features.
         feature_contributions = []
-
         numeric_features = metadata["numeric_features"]
 
         for feature in FEATURES:
@@ -631,7 +705,6 @@ def explain_churn(customer: CustomerInput):
                 ),
             })
 
-        # Rank features by absolute contribution
         feature_contributions.sort(
             key=lambda item: abs(
                 item["contribution_log_odds"]
@@ -639,16 +712,13 @@ def explain_churn(customer: CustomerInput):
             reverse=True,
         )
 
-        # Generate prediction
         churn_probability = float(
             model.predict_proba(input_df)[0][
                 list(model.classes_).index(POSITIVE_CLASS)
             ]
         )
 
-        prediction = int(
-            churn_probability >= THRESHOLD
-        )
+        prediction = int(churn_probability >= THRESHOLD)
 
         model_output = float(
             CLASSIFIER.decision_function(transformed)[0]
@@ -658,12 +728,8 @@ def explain_churn(customer: CustomerInput):
             "status": "success",
             "customer_prediction": {
                 "prediction": prediction,
-                "prediction_label": get_prediction_label(
-                    prediction
-                ),
-                "churn_probability": round(
-                    churn_probability, 6
-                ),
+                "prediction_label": get_prediction_label(prediction),
+                "churn_probability": round(churn_probability, 6),
                 "risk_level": get_risk_level(prediction),
                 "threshold": THRESHOLD,
             },
@@ -685,27 +751,21 @@ def explain_churn(customer: CustomerInput):
             detail=f"SHAP explanation failed: {str(error)}",
         )
 
+
 # ============================================================
 # RETENTION RECOMMENDATION ENGINE
 # ============================================================
 
 @app.post("/recommendations")
 def generate_retention_recommendations(customer: CustomerInput):
-    """
-    Generate rule-based retention recommendations using
-    customer attributes and SHAP model signals.
-    """
 
     try:
         customer_data = customer.model_dump()
 
-        # Obtain the existing prediction and SHAP explanation
         explanation_result = explain_churn(customer)
 
         prediction_data = explanation_result["customer_prediction"]
         explanation_data = explanation_result["explanation"]
-
-        churn_probability = prediction_data["churn_probability"]
 
         recommendations = []
 
@@ -717,7 +777,6 @@ def generate_retention_recommendations(customer: CustomerInput):
                 "trigger": trigger,
             })
 
-        # Rule 1: Month-to-month contract
         if customer_data["Contract"] == "Month-to-month":
             add_recommendation(
                 "High",
@@ -727,7 +786,6 @@ def generate_retention_recommendations(customer: CustomerInput):
                 "Month-to-month contract",
             )
 
-        # Rule 2: Short customer tenure
         if customer_data["tenure"] <= 12:
             add_recommendation(
                 "High",
@@ -737,7 +795,6 @@ def generate_retention_recommendations(customer: CustomerInput):
                 "Customer tenure of 12 months or less",
             )
 
-        # Rule 3: No technical support
         if (
             customer_data["InternetService"] != "No"
             and customer_data["TechSupport"] == "No"
@@ -750,7 +807,6 @@ def generate_retention_recommendations(customer: CustomerInput):
                 "No technical support subscription",
             )
 
-        # Rule 4: No online security
         if (
             customer_data["InternetService"] != "No"
             and customer_data["OnlineSecurity"] == "No"
@@ -763,7 +819,6 @@ def generate_retention_recommendations(customer: CustomerInput):
                 "No online security subscription",
             )
 
-        # Rule 5: Electronic check payment
         if customer_data["PaymentMethod"] == "Electronic check":
             add_recommendation(
                 "Medium",
@@ -773,7 +828,6 @@ def generate_retention_recommendations(customer: CustomerInput):
                 "Electronic check payment method",
             )
 
-        # Fallback recommendation
         if not recommendations:
             add_recommendation(
                 "Low",
@@ -783,8 +837,6 @@ def generate_retention_recommendations(customer: CustomerInput):
                 "General customer engagement",
             )
 
-        # Include positive SHAP signals separately.
-        # These are model associations, not proven causes.
         increasing_signals = [
             item for item in explanation_data["all_feature_contributions"]
             if item["contribution_log_odds"] > 0
