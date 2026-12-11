@@ -83,7 +83,7 @@ The landing page you see first. It introduces RetainIQ and its focus on telecomm
 
 Enter customer details to receive a churn probability, a predicted outcome, and a risk classification. The screenshot shows a prediction produced from limited customer information.
 
-![RetainIQ churn prediction](docs/prediction.png)
+![RetainIQ churn prediction](docs/PREDICTION.png)
 
 ### 3. Explainability
 
@@ -95,7 +95,7 @@ Shows why a particular customer was scored as likely to churn, using SHAP contri
 
 Lists the actions suggested to keep the customer, each tied to the risk signal that triggered it.
 
-![RetainIQ retention recommendations](docs/recommendation.png)
+![RetainIQ retention recommendations](docs/recommendations.png)
 
 ### 5. Bulk prediction
 
